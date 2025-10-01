@@ -1,0 +1,188 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>WW3 Prototype — Tactical Skirmish with Tanks</title>
+<style>
+html,body { height:100%; margin:0; font-family:system-ui,Segoe UI,Roboto,Arial; background:#111; color:#eee; }
+#ui { position: absolute; left:8px; top:8px; z-index:10; }
+canvas { display:block; margin:0 auto; background: #1b2b2f; box-shadow: 0 4px 20px rgba(0,0,0,0.6); }
+#info { background: rgba(0,0,0,0.45); padding:6px 10px; border-radius:6px; }
+button { margin: 2px; }
+</style>
+</head>
+<body>
+<div id="ui">
+<div id="info">
+<button id="spawnPlayerInf">Spawn Player Infantry</button>
+<button id="spawnPlayerTank">Spawn Player Tank</button>
+<br/>
+<button id="spawnAIInf">Spawn Enemy Infantry</button>
+<button id="spawnAITank">Spawn Enemy Tank</button>
+<br/>
+<label>Units: <span id="counts">0</span></label>
+<div style="margin-top:6px; font-size:13px">Left-click to select. Right-click to move or attack.</div>
+</div>
+</div>
+
+<canvas id="game" width="1024" height="640"></canvas>
+
+<script>
+// ====== Tactical prototype with Infantry + Tanks ======
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+let entities = [];
+let nextId = 1;
+let selectedId = null;
+let mouse = {x:0,y:0};
+const TEAM_PLAYER = 1, TEAM_AI = 2;
+
+// Unit templates
+const UNIT_TYPES = {
+infantry: {hp:100, speed:1.6, range:110, dmg:18, radius:10, color:"#6fb6ff", enemyColor:"#ff9a80"},
+tank: {hp:300, speed:0.9, range:160, dmg:45, radius:16, color:"#4fa04f", enemyColor:"#b85c2c"}
+};
+
+function rand(min,max){ return min + Math.random()*(max-min); }
+function updateCounts(){ document.getElementById('counts').innerText = entities.length; }
+
+// Create a unit
+function createUnit(x,y,team,type){
+const tpl = UNIT_TYPES[type];
+const u = {
+id: nextId++,
+type,
+x,y, team,
+hp: tpl.hp, maxHp: tpl.hp,
+speed: tpl.speed,
+range: tpl.range,
+dmg: tpl.dmg,
+radius: tpl.radius,
+color: (team===TEAM_PLAYER?tpl.color:tpl.enemyColor),
+targetId:null, selected:false, vx:0, vy:0, cooldown:0
+};
+entities.push(u); updateCounts();
+return u;
+}
+
+// Distance
+function dist(a,b){ return Math.hypot(a.x-b.x,a.y-b.y); }
+
+// Game update
+function update(dt){
+for (let e of entities){
+// AI logic
+if (e.team===TEAM_AI){
+let nearest=null, dmin=1e9;
+for (let o of entities) if (o.team!==e.team){
+const d = dist(e,o);
+if (d<dmin){ dmin=d; nearest=o; }
+}
+if (nearest){
+if (dmin<=e.range){
+e.vx=e.vy=0;
+if (e.cooldown<=0){ nearest.hp -= e.dmg; e.cooldown=1; }
+} else {
+const ang=Math.atan2(nearest.y-e.y,nearest.x-e.x);
+e.vx=Math.cos(ang)*e.speed;
+e.vy=Math.sin(ang)*e.speed;
+}
+}
+}
+// cooldown
+if (e.cooldown>0) e.cooldown-=dt;
+}
+// movement
+for (let e of entities){
+e.x+=e.vx*dt*60; e.y+=e.vy*dt*60;
+e.x=Math.max(e.radius,Math.min(W-e.radius,e.x));
+e.y=Math.max(e.radius,Math.min(H-e.radius,e.y));
+}
+// remove dead
+const before=entities.length;
+entities=entities.filter(e=>e.hp>0);
+if (before!==entities.length) updateCounts();
+}
+
+// Drawing
+function draw(){
+ctx.clearRect(0,0,W,H);
+for (let e of entities){
+if (e.selected){
+ctx.beginPath(); ctx.arc(e.x,e.y,e.radius+4,0,Math.PI*2);
+ctx.strokeStyle="rgba(255,255,255,0.5)"; ctx.stroke();
+}
+ctx.beginPath(); ctx.arc(e.x,e.y,e.radius,0,Math.PI*2);
+ctx.fillStyle=e.color; ctx.fill();
+// hp bar
+const pct=e.hp/e.maxHp;
+ctx.fillStyle="#000"; ctx.fillRect(e.x-20,e.y-e.radius-8,40,4);
+ctx.fillStyle= pct>0.6?"#6fe06f": pct>0.3?"#ffd166":"#ff6b6b";
+ctx.fillRect(e.x-20,e.y-e.radius-8,40*pct,4);
+}
+}
+
+// Input
+canvas.addEventListener("mousemove", ev=>{
+const r=canvas.getBoundingClientRect();
+mouse.x=(ev.clientX-r.left)*(W/r.width);
+mouse.y=(ev.clientY-r.top)*(H/r.height);
+});
+canvas.addEventListener("mousedown", ev=>{
+const r=canvas.getBoundingClientRect();
+const mx=(ev.clientX-r.left)*(W/r.width);
+const my=(ev.clientY-r.top)*(H/r.height);
+if (ev.button===0){ // left
+let hit=null, dmin=999;
+for (let e of entities) if (e.team===TEAM_PLAYER){
+const d=Math.hypot(e.x-mx,e.y-my);
+if (d<dmin && d<e.radius+10){ dmin=d; hit=e; }
+}
+for (let e of entities) e.selected=false;
+if (hit){ hit.selected=true; selectedId=hit.id; } else selectedId=null;
+}
+});
+canvas.addEventListener("contextmenu", ev=>{
+ev.preventDefault();
+const r=canvas.getBoundingClientRect();
+const mx=(ev.clientX-r.left)*(W/r.width);
+const my=(ev.clientY-r.top)*(H/r.height);
+if (!selectedId) return;
+const u=entities.find(e=>e.id===selectedId);
+if (!u) return;
+// see if right-clicked enemy
+let target=null;
+for (let e of entities) if (e.team!==u.team){
+if (Math.hypot(e.x-mx,e.y-my)<e.radius+5){ target=e; break; }
+}
+if (target){ u.targetId=target.id; }
+else {
+const ang=Math.atan2(my-u.y,mx-u.x);
+u.vx=Math.cos(ang)*u.speed; u.vy=Math.sin(ang)*u.speed;
+u.targetId=null;
+}
+});
+
+// Spawn buttons
+document.getElementById("spawnPlayerInf").onclick=()=>createUnit(150+rand(-40,40),H/2+rand(-60,60),TEAM_PLAYER,"infantry");
+document.getElementById("spawnPlayerTank").onclick=()=>createUnit(150+rand(-40,40),H/2+rand(-60,60),TEAM_PLAYER,"tank");
+document.getElementById("spawnAIInf").onclick=()=>createUnit(W-150+rand(-40,40),H/2+rand(-60,60),TEAM_AI,"infantry");
+document.getElementById("spawnAITank").onclick=()=>createUnit(W-150+rand(-40,40),H/2+rand(-60,60),TEAM_AI,"tank");
+
+// Start units
+createUnit(160,H/2,TEAM_PLAYER,"infantry");
+createUnit(W-160,H/2,TEAM_AI,"infantry");
+
+// Loop
+let last=performance.now();
+function loop(now){
+const dt=(now-last)/1000; last=now;
+update(dt); draw();
+requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
